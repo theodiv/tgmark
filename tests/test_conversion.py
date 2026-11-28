@@ -395,6 +395,96 @@ def test_keeps_a_cluster_whole_that_a_cut_past_a_break_would_split(
     assert conversion == Conversion(sent, diagnostics)
 
 
+@pytest.mark.parametrize(
+    ("text", "max_length", "messages"),
+    [
+        pytest.param(
+            "aaaa \u3000b" + "\u0301" * 5,
+            6,
+            ["aaaa \u3000", "b" + "\u0301" * 5],
+            id="combining-marks",
+        ),
+        # The message before has room for one of the ideographic spaces, which leaves
+        # the next one room for the letter and its marks.
+        pytest.param(
+            "aaaa \u3000\u3000b" + "\u0301" * 4,
+            6,
+            ["aaaa \u3000", "\u3000b" + "\u0301" * 4],
+            id="as-many-as-fit",
+        ),
+        # The marks attach to the second ideographic space, which starts their cluster.
+        pytest.param(
+            "aaaa \u3000\u3000" + "\u0301" * 5,
+            6,
+            ["aaaa \u3000", "\u3000" + "\u0301" * 5],
+            id="marks-on-a-blank-character",
+        ),
+        pytest.param(
+            "aaa\n\u3000b" + "\u0301" * 5,
+            6,
+            ["aaa\n\u3000", "b" + "\u0301" * 5],
+            id="after-a-line-break",
+        ),
+        pytest.param(
+            "a \u3000\N{WOMAN}\u200d\N{PERSONAL COMPUTER}",
+            3,
+            ["a \u3000", "\N{WOMAN}\u200d\N{PERSONAL COMPUTER}"],
+            id="zwj-sequence",
+        ),
+        pytest.param(
+            "\u3002\u3000\U0001f1ec\U0001f1f7",
+            2,
+            ["\u3002\u3000", "\U0001f1ec\U0001f1f7"],
+            id="flag",
+        ),
+    ],
+)
+def test_ends_a_message_after_blank_characters_that_would_crowd_out_a_cluster(
+    text: str, max_length: int, messages: list[str]
+) -> None:
+    sent = tuple(Message(message) for message in messages)
+    assert _convert(text, max_length=max_length) == Conversion(sent, ())
+
+
+@pytest.mark.parametrize(
+    ("text", "messages", "column"),
+    [
+        # The letter and its six marks hold one code point more than a message.
+        pytest.param(
+            "aaaa \u3000b" + "\u0301" * 6,
+            ["aaaa", "\u3000b" + "\u0301" * 4, "\u0301" * 2],
+            12,
+            id="cluster-over-the-limit",
+        ),
+        pytest.param(
+            "aaaaa \u3000b" + "\u0301" * 5,
+            ["aaaaa", "\u3000b" + "\u0301" * 4, "\u0301"],
+            13,
+            id="no-room-before",
+        ),
+    ],
+)
+def test_cuts_a_cluster_after_blank_characters_where_no_cut_leaves_it_room(
+    text: str, messages: list[str], column: int
+) -> None:
+    diagnostic = Diagnostic(
+        "cluster-too-long",
+        "grapheme cluster over the length limit split between messages",
+        1,
+        column,
+    )
+    sent = tuple(Message(message) for message in messages)
+    assert _convert(text, max_length=6) == Conversion(sent, (diagnostic,))
+
+
+def test_keeps_the_cut_when_the_next_message_holds_the_rest_of_the_text() -> None:
+    # The prepended characters join the final space, which is trimmed, so the message
+    # after the cut holds the rest of the text at the limit.
+    text = "aaaa \u3000" + "\u0600" * 5 + " "
+    sent = (Message("aaaa"), Message("\u3000" + "\u0600" * 5))
+    assert _convert(text, max_length=6) == Conversion(sent, ())
+
+
 def test_splits_a_grapheme_cluster_longer_than_max_length() -> None:
     diagnostic = Diagnostic(
         "cluster-too-long",
