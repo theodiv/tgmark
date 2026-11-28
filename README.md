@@ -22,10 +22,11 @@ the caller's Bot API client.
 - **Kept as sent** — the characters the server removes or replaces are removed
   or replaced first, so the server keeps every message exactly as `convert`
   returns it.
-- **Split to fit** — text longer than one message splits at the last paragraph
-  break, line break, sentence end, or space that fits, and keeps flags, emoji
-  sequences, and accented letters whole wherever they fit; `max_length` lowers
-  the limit and `max_parts` caps the count.
+- **Split to fit** — text longer than one message splits at paragraph breaks,
+  line breaks, sentence ends, and spaces, and fills each message on into a
+  paragraph, line, or sentence that is too long for one anyway; flags, emoji
+  sequences, and accented letters stay whole wherever they fit; `max_length`
+  lowers the limit and `max_parts` caps the count.
 - **Bytes as read** — `bytes` decode in the encoding their byte order mark
   names, UTF-8, UTF-16BE, or UTF-16LE, else as UTF-8, so a file or a pipe
   converts as read; each byte sequence the encoding refuses becomes U+FFFD with

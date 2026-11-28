@@ -304,6 +304,97 @@ def test_holds_each_message_to_max_length(
     assert _convert(text, max_length=max_length) == Conversion(sent, ())
 
 
+@pytest.mark.parametrize(
+    ("text", "max_length", "messages"),
+    [
+        pytest.param(
+            "| one | two |\n| three | four |",
+            11,
+            ["| one | two", "|\n| three |", "four |"],
+            id="table-rows",
+        ),
+        pytest.param(
+            "Hi.\n\none two three four five",
+            12,
+            ["Hi.\n\none two", "three four", "five"],
+            id="paragraph",
+        ),
+        pytest.param(
+            "One. Two three four five six",
+            10,
+            ["One. Two", "three four", "five six"],
+            id="sentence",
+        ),
+        # The run of blank characters, with its line feeds, holds one code point less
+        # than a message.
+        pytest.param(
+            "| one | two |\n| three | four |\n" + "\u3000" * 8 + "\nx",
+            11,
+            ["| one | two", "|\n| three |", "four |", "\u3000" * 8 + "\nx"],
+            id="blank-run-shorter-than-a-message",
+        ),
+    ],
+)
+def test_fills_a_message_past_a_break_before_text_too_long_for_one(
+    text: str, max_length: int, messages: list[str]
+) -> None:
+    sent = tuple(Message(message) for message in messages)
+    assert _convert(text, max_length=max_length) == Conversion(sent, ())
+
+
+def test_keeps_a_line_that_fits_whole_after_the_end_of_a_longer_one() -> None:
+    sent = (Message("one two"), Message("three"), Message("four five"))
+    assert _convert("one two three\nfour five", max_length=10) == Conversion(sent, ())
+
+
+@pytest.mark.parametrize(
+    ("text", "messages"),
+    [
+        pytest.param(
+            "| one | two |\n| three | four |\u00a0",
+            ["| one | two", "|", "| three |", "four |\u00a0"],
+            id="blank-run-at-the-end",
+        ),
+        # The run of blank characters, with its line feeds, holds as many code points as
+        # a message.
+        pytest.param(
+            "| one | two |\n| three | four |\n" + "\u3000" * 9 + "\nx",
+            ["| one | two", "|", "| three |", "four |", "\u3000" * 9 + "\nx"],
+            id="blank-run-as-long-as-a-message",
+        ),
+    ],
+)
+def test_cuts_at_the_most_preferred_break_in_text_with_a_long_or_final_blank_run(
+    text: str, messages: list[str]
+) -> None:
+    sent = tuple(Message(message) for message in messages)
+    assert _convert(text, max_length=11) == Conversion(sent, ())
+
+
+@pytest.mark.parametrize(
+    ("max_parts", "messages", "diagnostics"),
+    [
+        pytest.param(None, ["a", "a   \u3000", "a" + "\u0301" * 4], (), id="uncapped"),
+        # A cap that stops before the cluster only shortens the same split.
+        pytest.param(
+            1,
+            ["a"],
+            (Diagnostic("truncated", "text past the message cap not sent", 2, 1),),
+            id="capped",
+        ),
+    ],
+)
+def test_keeps_a_cluster_whole_that_a_cut_past_a_break_would_split(
+    max_parts: int | None, messages: list[str], diagnostics: tuple[Diagnostic, ...]
+) -> None:
+    # A cut at the spaces after the second letter would open the next message with the
+    # ideographic space, leaving too little room for the letter and its four marks.
+    text = "a\na   \u3000 a" + "\u0301" * 4
+    sent = tuple(Message(message) for message in messages)
+    conversion = _convert(text, max_length=6, max_parts=max_parts)
+    assert conversion == Conversion(sent, diagnostics)
+
+
 def test_splits_a_grapheme_cluster_longer_than_max_length() -> None:
     diagnostic = Diagnostic(
         "cluster-too-long",

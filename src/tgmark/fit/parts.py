@@ -3,7 +3,7 @@
 import re
 import unicodedata
 from bisect import bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from tgmark.fit.graphemes import boundaries
 from tgmark.model.diagnostics import BLANK_TEXT, CLUSTER_TOO_LONG, TRUNCATED, Notice
@@ -12,6 +12,29 @@ from tgmark.model.server import BLANK, TRIMMED
 
 # A run of the characters the server trims from the edges of a text.
 _TRIMMED_RUN = re.compile(f"[{TRIMMED}]+")
+
+
+def _char_class(chars: frozenset[str]) -> str:
+    """Return a regular expression class that matches each of `chars`.
+
+    Each run of consecutive code points becomes one range, since the engine checks each
+    character above U+FFFF that a class lists one by one.
+    """
+    runs: list[list[int]] = []
+    for code in sorted(map(ord, chars)):
+        if runs and code == runs[-1][1] + 1:
+            runs[-1][1] = code
+        else:
+            runs.append([code, code])
+    ranges = (
+        re.escape(chr(low)) + (f"-{re.escape(chr(high))}" if high > low else "")
+        for low, high in runs
+    )
+    return f"[{''.join(ranges)}]"
+
+
+# A character the server counts as blank but does not trim.
+_UNTRIMMED_BLANK = re.compile(_char_class(BLANK.difference(TRIMMED)))
 
 # The marks that end a sentence before a space, and the ideographic and fullwidth ones
 # that end a sentence with no space after them.
@@ -41,11 +64,14 @@ _PARAGRAPH, _LINE, _SENTENCE, _WORD = range(4)
 
 @dataclass(frozen=True)
 class _Cuts:
-    """The places a cut may fall in a text, from the one pass that finds them all."""
+    """The places a cut may fall in a text, found once for all of its messages."""
 
     flags: bytes
     ends: tuple[tuple[int, ...], ...]
     starts: tuple[tuple[int, ...], ...]
+    # The places of any kind whose cut splits only text too long for one message.
+    free_ends: tuple[int, ...]
+    free_starts: tuple[int, ...]
 
 
 def fit_text(
@@ -67,9 +93,34 @@ def fit_text(
         each stretch of text dropped.
     """
     text = formatted.text
+    cuts = (
+        _find_cuts(text, max_length) if len(text.strip(TRIMMED)) > max_length else None
+    )
+    if cuts is not None and cuts.free_ends:
+        # A cut at a free place can leave the next message too little room for a
+        # grapheme cluster that the most preferred places keep whole, so text that a
+        # split with free places cuts inside a cluster is split without them. The check
+        # splits with no cap on the messages, so that a cap only ever shortens a split.
+        parts, notices = _split(formatted, cuts, max_length=max_length, max_parts=None)
+        if any(notice.condition is CLUSTER_TOO_LONG for notice in notices):
+            cuts = replace(cuts, free_ends=(), free_starts=())
+        elif max_parts is None:
+            return parts, notices
+
+    return _split(formatted, cuts, max_length=max_length, max_parts=max_parts)
+
+
+def _split(
+    formatted: FormattedText,
+    cuts: _Cuts | None,
+    *,
+    max_length: int,
+    max_parts: int | None,
+) -> tuple[tuple[FormattedText, ...], tuple[Notice, ...]]:
+    """Return the text of each message `formatted` makes at `cuts`, and the notices."""
+    text = formatted.text
     end = len(text.rstrip(TRIMMED))
     start = len(text) - len(text.lstrip(TRIMMED))
-    cuts = _find_cuts(text) if end - start > max_length else None
     parts: list[FormattedText] = []
     notices: list[Notice] = []
     while start < end:
@@ -104,15 +155,15 @@ def fit_text(
     return tuple(parts), tuple(notices)
 
 
-def _find_cuts(text: str) -> _Cuts:
-    """Return every place a cut may fall in `text`, in one pass over it.
+def _find_cuts(text: str, max_length: int) -> _Cuts:
+    """Return every place a cut may fall in `text`.
 
     A run of spaces and line feeds is a place to cut only where the cluster rule allows
     a cut at both its ends, since the cut drops the run: a space that carries a mark
     stays with the text after it.
     """
     flags = boundaries(text)
-    places: tuple[list[tuple[int, int]], ...] = ([], [], [], [])
+    places: list[tuple[int, int, int]] = []
     for match in _TRIMMED_RUN.finditer(text):
         run_start, run_end = match.span()
         if run_start == 0 or run_end == len(text):
@@ -129,19 +180,86 @@ def _find_cuts(text: str) -> _Cuts:
             kind = _SENTENCE
         else:
             kind = _WORD
-        places[kind].append((run_start, run_end))
+        places.append((run_start, run_end, kind))
 
     # A sentence end with no space after it makes a cut that drops nothing.
-    places[_SENTENCE].extend(
-        (offset, offset) for offset in _spaceless_ends(text) if flags[offset]
+    places.extend(
+        (offset, offset, _SENTENCE) for offset in _spaceless_ends(text) if flags[offset]
     )
-    places[_SENTENCE].sort()
+    places.sort()
 
+    ends: tuple[list[int], ...] = ([], [], [], [])
+    starts: tuple[list[int], ...] = ([], [], [], [])
+    for end, start, kind in places:
+        ends[kind].append(end)
+        starts[kind].append(start)
+
+    free = _free_places(text, places, max_length)
     return _Cuts(
         flags,
-        tuple(tuple(place[0] for place in kind) for kind in places),
-        tuple(tuple(place[1] for place in kind) for kind in places),
+        tuple(map(tuple, ends)),
+        tuple(map(tuple, starts)),
+        tuple(end for end, _, _ in free),
+        tuple(start for _, start, _ in free),
     )
+
+
+def _free_places(
+    text: str, places: list[tuple[int, int, int]], max_length: int
+) -> list[tuple[int, int, int]]:
+    """Return the places whose cut splits only text too long for one message.
+
+    A paragraph break splits no text, a line break splits its paragraph, a sentence end
+    its line, and a run of spaces its sentence. Text holding a long or final run of
+    blank characters has no such place. Whether such a run is dropped or sent depends on
+    where the cut before it falls, so a cut past the most preferred break could make the
+    text take one more message, losing the text past `max_parts`, or drop blank
+    characters that the most preferred break sends.
+    """
+    if _holds_long_or_final_blank_run(text, max_length):
+        return []
+
+    first = len(text) - len(text.lstrip(TRIMMED))
+    last = len(text.rstrip(TRIMMED))
+    free = [kind == _PARAGRAPH for _, _, kind in places]
+    for level in (_PARAGRAPH, _LINE, _SENTENCE):
+        stretch_start = first
+        inside: list[int] = []
+        # A place of this kind added at the end closes the last stretch of the text.
+        for index, (end, start, kind) in enumerate([*places, (last, last, level)]):
+            if kind == level + 1:
+                inside.append(index)
+            elif kind <= level:
+                if end - stretch_start > max_length:
+                    for each in inside:
+                        free[each] = True
+                stretch_start, inside = start, []
+
+    return [place for place, is_free in zip(places, free, strict=True) if is_free]
+
+
+def _holds_long_or_final_blank_run(text: str, max_length: int) -> bool:
+    """Return whether `text` holds a long or final run of blank characters.
+
+    A run counts when it holds a blank character other than a space or a line feed and
+    is at least `max_length` long or ends the text. The search starts from those
+    characters, which ordinary text seldom holds, so it costs little where the runs of
+    spaces are many.
+    """
+    run_end = 0
+    for match in _UNTRIMMED_BLANK.finditer(text):
+        if match.start() < run_end:
+            continue
+
+        run_start = match.start()
+        while run_start > 0 and text[run_start - 1] in BLANK:
+            run_start -= 1
+        run_end = match.end()
+        while run_end < len(text) and text[run_end] in BLANK:
+            run_end += 1
+        if run_end - run_start >= max_length or run_end == len(text):
+            return True
+    return False
 
 
 def _ends_sentence(text: str, offset: int) -> bool:
@@ -182,15 +300,21 @@ def _cut(
 ) -> tuple[int, int, bool]:
     """Return where the message from `start` ends and where the text after it starts.
 
-    The message takes the last place of the most preferred kind that ends past `kept`
-    and at or before `limit`. Without one, it ends at the last offset in that span where
-    the cluster rule allows a cut that no space or line feed adjoins, and failing that
-    at `limit`, inside a cluster.
+    The message takes the last place that ends past `kept` and at or before `limit`
+    among those whose cut splits only text too long for one message, even past a break
+    of a more preferred kind, since such a cut splits nothing a message could hold
+    whole. Without one, it takes the last place of the most preferred kind in that span;
+    without one of those, the last offset there where the cluster rule allows a cut that
+    no space or line feed adjoins; and failing that, `limit`, inside a cluster.
 
     Returns:
         The end of the message, the start of the text after it, and whether the cut
         falls inside a cluster.
     """
+    index = bisect_right(cuts.free_ends, limit) - 1
+    if index >= 0 and cuts.free_ends[index] > kept:
+        return cuts.free_ends[index], cuts.free_starts[index], False
+
     for ends, starts in zip(cuts.ends, cuts.starts, strict=True):
         index = bisect_right(ends, limit) - 1
         if index >= 0 and ends[index] > kept:
