@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- End a message after, not before, blank characters that would crowd out a
+  grapheme cluster.
+
 ## [0.2.0] - 2026-11-28
 
 ### Added

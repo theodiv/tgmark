@@ -149,6 +149,16 @@ def _split(
         part_end, next_start, inside = _cut(text, cuts, start, kept, limit)
         if inside:
             notices.append(Notice(CLUSTER_TOO_LONG, formatted.position(limit)))
+        elif cuts.free_ends:
+            # A moved cut can shift the messages after it and leave one too little room
+            # for a cluster further on, so only a split with free places moves cuts:
+            # `fit_text` falls back from it to the split without them wherever a cut
+            # falls inside a cluster.
+            moved = _cut_past_blanks(
+                text, cuts.flags, end, limit, max_length, next_start
+            )
+            if moved is not None:
+                part_end, next_start = moved
         parts.append(formatted.slice(start, part_end))
         start = _skip_trimmed(text, next_start)
 
@@ -332,6 +342,49 @@ def _cut(
     while end > start and text[end - 1] in TRIMMED:
         end -= 1
     return end, limit, True
+
+
+def _cut_past_blanks(
+    text: str, flags: bytes, end: int, limit: int, max_length: int, next_start: int
+) -> tuple[int, int] | None:
+    """Return the cut moved past blank characters that would crowd out a cluster.
+
+    The server keeps blank characters other than spaces and line feeds at the start of a
+    message, where they can leave too little room for the grapheme cluster after them.
+    The cut then moves past them, or past as many as the message before it has room for,
+    if that leaves the next message room for the cluster.
+
+    Returns:
+        The end of the message and the start of the text after it, or `None` where the
+        cut stays.
+    """
+    opening = _skip_trimmed(text, next_start)
+    kept = _first_kept(text, opening, end)
+    if kept in (opening, end):
+        return None
+
+    cluster = kept
+    while not flags[cluster]:
+        cluster -= 1
+
+    # The spaces and line feeds that end the text are trimmed, even those a cluster
+    # holds, so the room the cluster needs stops at `end`.
+    cluster_end = kept + 1
+    while cluster_end < end and not flags[cluster_end]:
+        cluster_end += 1
+    if cluster_end - opening <= max_length or cluster_end - cluster > max_length:
+        return None
+
+    for offset in range(cluster, cluster_end - max_length - 1, -1):
+        # The server trims a space or line feed that opens a message.
+        if not flags[offset] or text[offset] in TRIMMED:
+            continue
+        part_end = offset
+        while text[part_end - 1] in TRIMMED:
+            part_end -= 1
+        if part_end <= limit and flags[part_end]:
+            return part_end, offset
+    return None
 
 
 def _blank_run_end(
