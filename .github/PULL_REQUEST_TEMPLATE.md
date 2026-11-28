@@ -1,6 +1,6 @@
 ## Description
 
-<!-- Explain why the change is needed. Link the related issue if one exists. -->
+<!-- The problem this change solves, in one or two sentences. Link the related issue if one exists. -->
 
 Closes #
 
