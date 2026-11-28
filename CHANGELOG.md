@@ -24,6 +24,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   URL, at its own tag; the installed code and every other link stay the same.
   Previously, they opened the docs on `main`, which can describe features the
   release lacks.
+- Fill a message past a paragraph break, line break, or sentence end into text
+  too long for one message, instead of ending it at that break.
+
+### Fixed
+
+- Stop documenting that a grapheme cluster that fits in one message always stays
+  whole; a cut can fall inside one, with a `cluster-too-long` diagnostic.
 
 ## [0.1.0] - 2026-11-18
 
