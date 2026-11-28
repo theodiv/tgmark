@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-28
+
 ### Added
 
 - Accept `bytes` in `convert`, decoded in the encoding that a UTF-8, UTF-16BE,
@@ -47,5 +49,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   message and `max_parts` to cap their number, dropping the rest with a
   `truncated` diagnostic.
 
-[Unreleased]: https://github.com/theodiv/tgmark/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/theodiv/tgmark/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/theodiv/tgmark/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/theodiv/tgmark/releases/tag/v0.1.0
