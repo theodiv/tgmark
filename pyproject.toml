@@ -45,14 +45,14 @@ tgmark = "tgmark.__main__:main"
 
 [dependency-groups]
 dev = [
-  "hypothesis==6.170.15",
+  "hypothesis==6.170.17",
   "mypy==2.4.1",
   "pre-commit==4.7.0",
   "pytest==9.2.0",
   "pytest-cov==7.1.0",
-  "ruff==0.17.5",
-  "tdlib-oracle==0.2.0",
-  "zizmor==1.32.0",
+  "ruff==0.17.6",
+  "tdlib-oracle==0.3.0",
+  "zizmor==1.33.1",
 ]
 release = [
   "build==1.6.1",
